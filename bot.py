@@ -4,12 +4,14 @@ import os
 import re
 import requests
 
-BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+print("[BOOT] bot.py started", flush=True)
+
+BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 STATE_FILE = "notified.json"
 MAX_NOTIFY_PER_RUN = 10
 
-CUSTOM_SOURCES: list[tuple[str, str]] = [
+CUSTOM_SOURCES = [
     (
         "TWSE上市申購",
         "https://wwwc.twse.com.tw/rwd/zh/announcement/publicForm?response=json",
@@ -27,6 +29,20 @@ HEADERS = {
 }
 
 
+def send_msg(text: str) -> None:
+    if not BOT_TOKEN or not CHAT_ID:
+        print("[TG] 缺少 TELEGRAM_BOT_TOKEN 或 TELEGRAM_CHAT_ID", flush=True)
+        return
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    res = requests.post(
+        url,
+        json={"chat_id": CHAT_ID, "text": text[:4000]},
+        timeout=15,
+    )
+    print(f"[TG] HTTP {res.status_code} | {res.text[:120]}", flush=True)
+    res.raise_for_status()
+
+
 def load_notified() -> set[str]:
     if not os.path.exists(STATE_FILE):
         return set()
@@ -39,67 +55,48 @@ def save_notified(data: set[str]) -> None:
         json.dump(sorted(data), f, ensure_ascii=False, indent=2)
 
 
-def send_msg(text: str) -> None:
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    res = requests.post(
-        url,
-        json={"chat_id": CHAT_ID, "text": text[:4000]},
-        timeout=15,
-    )
-    res.raise_for_status()
-
-
 def roc_to_date(roc_str: str) -> datetime.date | None:
-    """將 '115/11/25' 轉成西元 date"""
     m = re.match(r"^(\d{2,3})[./-](\d{1,2})[./-](\d{1,2})$", roc_str.strip())
     if not m:
         return None
-    year = int(m.group(1)) + 1911
-    month = int(m.group(2))
-    day = int(m.group(3))
     try:
-        return datetime.date(year, month, day)
+        return datetime.date(int(m.group(1)) + 1911, int(m.group(2)), int(m.group(3)))
     except ValueError:
         return None
 
 
 def fetch_latest_close_price(code: str) -> float | None:
-    """
-    查詢股票最新收盤價（依序嘗試 TWSE 上市與 TPEx 上櫃）
-    """
     stock_code = re.sub(r"[A-Za-z]+$", "", code).strip()
     if not stock_code:
         return None
 
-    # 1. 證交所（TWSE）當月個股日成交資訊
     try:
-        twse_url = "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY"
         resp = requests.get(
-            twse_url,
+            "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY",
             params={"response": "json", "stockNo": stock_code},
             headers=HEADERS,
             timeout=15,
         )
         if resp.status_code == 200:
-            data = resp.json()
-            rows = data.get("data", [])
+            rows = resp.json().get("data", [])
             if rows:
                 last_row = rows[-1]
-                candidates = [6, 7, 5]
-                for idx in candidates:
+                for idx in (6, 7, 5):
                     if idx < len(last_row):
                         val_str = str(last_row[idx]).replace(",", "").strip()
                         if re.fullmatch(r"\d+(?:\.\d+)?", val_str):
                             price = float(val_str)
                             if 0.1 < price < 10000:
                                 return price
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[CLOSE-TWSE {stock_code}] {exc}", flush=True)
 
-    # 2. 櫃買中心（TPEx）上櫃股票行情（若為上櫃標的）
     try:
-        tpex_url = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes"
-        resp = requests.get(tpex_url, headers=HEADERS, timeout=15)
+        resp = requests.get(
+            "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes",
+            headers=HEADERS,
+            timeout=15,
+        )
         if resp.status_code == 200:
             rows = resp.json()
             if isinstance(rows, list):
@@ -110,11 +107,84 @@ def fetch_latest_close_price(code: str) -> float | None:
                                 val_str = str(r[key]).replace(",", "").strip()
                                 if re.fullmatch(r"\d+(?:\.\d+)?", val_str):
                                     return float(val_str)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[CLOSE-TPEX {stock_code}] {exc}", flush=True)
 
     return None
 
 
 def parse_row(source_name: str, cols: list[str], today_taipei: datetime.date) -> dict | None:
-    cleaned
+    cleaned = [re.sub(r"\s+", " ", str(c)).strip() for c in cols if str(c).strip()]
+    if not cleaned:
+        return None
+
+    code = ""
+    code_idx = -1
+    for idx, val in enumerate(cleaned):
+        if re.fullmatch(r"\d{4}[A-Z]?", val):
+            code = val
+            code_idx = idx
+            break
+    if not code:
+        return None
+
+    name = ""
+    if code_idx - 1 >= 0 and not re.fullmatch(r"[\d,./-]+", cleaned[code_idx - 1]):
+        name = cleaned[code_idx - 1]
+    elif code_idx + 1 < len(cleaned) and not re.fullmatch(r"[\d,./-]+", cleaned[code_idx + 1]):
+        name = cleaned[code_idx + 1]
+
+    date_strs = [c for c in cleaned if re.fullmatch(r"\d{2,3}[./-]\d{1,2}[./-]\d{1,2}", c)]
+    valid_dates = [(s, d) for s, d in ((s, roc_to_date(s)) for s in date_strs) if d is not None]
+
+    sub_start_str, sub_end_str, sub_end_obj = "未標示", "未標示", None
+    if len(valid_dates) >= 3:
+        sub_start_str = valid_dates[-3][0]
+        sub_end_str, sub_end_obj = valid_dates[-2]
+    elif len(valid_dates) == 2:
+        sub_start_str = valid_dates[0][0]
+        sub_end_str, sub_end_obj = valid_dates[1]
+    elif len(valid_dates) == 1:
+        sub_start_str = valid_dates[0][0]
+        sub_end_str, sub_end_obj = valid_dates[0]
+
+    # 申購截止日已過就不提醒
+    if sub_end_obj is not None and sub_end_obj < today_taipei:
+        print(f"[SKIP-EXPIRED] {code} {name} | 申購日:{sub_start_str}~{sub_end_str} < 今天:{today_taipei}", flush=True)
+        return None
+
+    sub_period = f"{sub_start_str} ~ {sub_end_str}" if sub_start_str != sub_end_str else sub_start_str
+
+    price_val = None
+    price_str = "未標示"
+    draw_str = valid_dates[-1][0] if valid_dates else ""
+    draw_idx = cleaned.index(draw_str) if draw_str in cleaned else len(cleaned)
+    for val in cleaned[max(0, draw_idx - 5) : min(len(cleaned), draw_idx + 2)]:
+        num_str = val.replace(",", "")
+        if re.fullmatch(r"\d+(?:\.\d+)?", num_str):
+            num = float(num_str)
+            if 5 <= num <= 3000 and ("." in num_str or val != cleaned[0]):
+                price_val = num
+                price_str = val
+                break
+
+    broker = "未標示"
+    for val in cleaned:
+        if val in (code, name) or re.fullmatch(r"[\d,./-]+", val):
+            continue
+        if "證券" in val or re.fullmatch(r"[\u4e00-\u9fff]{2,8}", val):
+            if not any(k in val for k in ["上市", "上櫃", "增資", "初次", "申購", "抽籤"]):
+                broker = val
+                break
+
+    category = next((c for c in cleaned if "上市" in c or "上櫃" in c or "申購" in c), "")
+    unique_id = f"{source_name}-{code}-{sub_period}-{price_str}"
+
+    return {
+        "id": unique_id,
+        "market": source_name,
+        "code": code,
+        "name": name or "未知標的",
+        "category": category,
+        "sub_period": sub_period,
+        "price_str": price_
