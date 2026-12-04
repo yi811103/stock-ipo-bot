@@ -142,7 +142,7 @@ def _query_twse_all(stock_code: str) -> tuple[float | None, str, str]:
 def _query_tpex_mainboard(stock_code: str) -> tuple[float | None, str, str]:
     try:
         resp = requests.get(
-            "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes",
+            "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
             headers=HEADERS,
             timeout=15,
         )
@@ -151,25 +151,49 @@ def _query_tpex_mainboard(stock_code: str) -> tuple[float | None, str, str]:
             if isinstance(rows, list):
                 for r in rows:
                     if str(r.get("SecuritiesCompanyCode", "")).strip() == stock_code:
-                        for key in ("Close", "ClosingPrice", "收盤"):
-                            price = _parse_float_price(r.get(key))
-                            if price is not None:
-                                return price, "", "上櫃收盤"
+                        price = _parse_float_price(r.get("Close"))
+                        trade_date = str(r.get("Date", "")).strip()
+                        if price is not None:
+                            return price, trade_date, "上櫃收盤"
     except Exception as exc:
         print(f"[CLOSE-TPEX {stock_code}] {exc}", flush=True)
     return None, "", ""
 
 
+def _query_tpex_emerging(stock_code: str) -> tuple[float | None, str, str]:
+    try:
+        resp = requests.get(
+            "https://www.tpex.org.tw/openapi/v1/tpex_esb_latest_statistics",
+            headers=HEADERS,
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            rows = resp.json()
+            if isinstance(rows, list):
+                for r in rows:
+                    if str(r.get("SecuritiesCompanyCode", "")).strip() == stock_code:
+                        trade_date = str(r.get("Date", "")).strip()
+                        for key in ("LatestPrice", "Average", "PreviousAveragePrice"):
+                            price = _parse_float_price(r.get(key))
+                            if price is not None:
+                                return price, trade_date, "興櫃"
+    except Exception as exc:
+        print(f"[CLOSE-EMERGING {stock_code}] {exc}", flush=True)
+    return None, "", ""
+
+
 def fetch_latest_close_info(code: str, tag: str = "") -> tuple[float | None, str, str]:
-    """僅查詢明確的上市／上櫃行情來源；查不到則回傳 None，避免誤抓非股價數字"""
+    """依申購類別調整查價順序：回傳 (價格, 日期, 來源標籤)"""
     stock_code = re.sub(r"[A-Za-z]+$", "", code).strip()
     if not stock_code:
         return None, "", ""
 
     if tag == "初上櫃":
-        order = [_query_tpex_mainboard, _query_twse_all, _query_twse_stock_day]
+        order = [_query_tpex_mainboard, _query_tpex_emerging, _query_twse_all, _query_twse_stock_day]
+    elif tag == "初上市":
+        order = [_query_twse_stock_day, _query_twse_all, _query_tpex_emerging, _query_tpex_mainboard]
     else:
-        order = [_query_twse_stock_day, _query_twse_all, _query_tpex_mainboard]
+        order = [_query_twse_stock_day, _query_twse_all, _query_tpex_mainboard, _query_tpex_emerging]
 
     for fn in order:
         price, trade_date, src_label = fn(stock_code)
@@ -180,7 +204,7 @@ def fetch_latest_close_info(code: str, tag: str = "") -> tuple[float | None, str
             )
             return price, trade_date, src_label
 
-    print(f"[NO-CLOSE] {stock_code}（查無上市/上櫃行情）", flush=True)
+    print(f"[NO-CLOSE] {stock_code}（上市/上櫃/興櫃皆查無資料）", flush=True)
     return None, "", ""
 
 
@@ -304,7 +328,7 @@ def format_message(item: dict) -> str:
     close_date = item.get("close_date", "").strip()
 
     if close_price is not None:
-        label_prefix = "今日收盤" if src_label == "上市收盤" else src_label or "參考市價"
+        label_prefix = "今日收盤" if src_label == "上市收盤" else f"{src_label}參考"
         close_line = f"{label_prefix}：{close_price:g} 元"
         extra_parts = []
         if item["price_val"] is not None and item["price_val"] > 0:
