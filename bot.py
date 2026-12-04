@@ -8,6 +8,7 @@ print("[BOOT] bot.py started", flush=True)
 
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+FORCE_NOTIFY = os.environ.get("FORCE_NOTIFY", "").strip().lower() in ("1", "true", "yes")
 STATE_FILE = "notified.json"
 MAX_CHECK_ROWS = 20
 MAX_NOTIFY_PER_RUN = 10
@@ -47,8 +48,16 @@ def send_msg(text: str) -> None:
 def load_notified() -> set[str]:
     if not os.path.exists(STATE_FILE):
         return set()
-    with open(STATE_FILE, "r", encoding="utf-8") as f:
-        return set(json.load(f))
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            content = f.read().strip()
+            if not content:
+                return set()
+            data = json.loads(content)
+            return set(data) if isinstance(data, list) else set()
+    except Exception as exc:
+        print(f"[WARN] 讀取 {STATE_FILE} 失敗，改以空紀錄啟動: {exc}", flush=True)
+        return set()
 
 
 def save_notified(data: set[str]) -> None:
@@ -276,8 +285,11 @@ def format_message(item: dict) -> str:
 def main() -> None:
     notified = load_notified()
     ipos = fetch_ipos()
-    new_items = [x for x in ipos if x["id"] not in notified]
-    print(f"[RESULT] 符合期間: {len(ipos)} 筆 | 未通知新資料: {len(new_items)} 筆", flush=True)
+    new_items = ipos if FORCE_NOTIFY else [x for x in ipos if x["id"] not in notified]
+    print(
+        f"[RESULT] 符合期間: {len(ipos)} 筆 | 待推播: {len(new_items)} 筆 | FORCE_NOTIFY={FORCE_NOTIFY}",
+        flush=True,
+    )
 
     for item in new_items[:MAX_NOTIFY_PER_RUN]:
         send_msg(format_message(item))
