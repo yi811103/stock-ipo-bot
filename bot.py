@@ -85,7 +85,6 @@ def fetch_latest_close_price(code: str) -> float | None:
             rows = data.get("data", [])
             if rows:
                 last_row = rows[-1]
-                # 常見收盤價在 index 6，若位置不同則找合理價格欄位
                 candidates = [6, 7, 5]
                 for idx in candidates:
                     if idx < len(last_row):
@@ -118,49 +117,4 @@ def fetch_latest_close_price(code: str) -> float | None:
 
 
 def parse_row(source_name: str, cols: list[str], today_taipei: datetime.date) -> dict | None:
-    cleaned = [re.sub(r"\s+", " ", str(c)).strip() for c in cols if str(c).strip()]
-    if not cleaned:
-        return None
-
-    # 找股票代號
-    code = ""
-    code_idx = -1
-    for idx, val in enumerate(cleaned):
-        if re.fullmatch(r"\d{4}[A-Z]?", val):
-            code = val
-            code_idx = idx
-            break
-    if not code:
-        return None
-
-    # 股票名稱
-    name = ""
-    if code_idx - 1 >= 0 and not re.fullmatch(r"[\d,./-]+", cleaned[code_idx - 1]):
-        name = cleaned[code_idx - 1]
-    elif code_idx + 1 < len(cleaned) and not re.fullmatch(r"[\d,./-]+", cleaned[code_idx + 1]):
-        name = cleaned[code_idx + 1]
-
-    # 擷取所有民國日期
-    date_strs = [c for c in cleaned if re.fullmatch(r"\d{2,3}[./-]\d{1,2}[./-]\d{1,2}", c)]
-    date_objs = [(s, roc_to_date(s)) for s in date_strs]
-    valid_dates = [(s, d) for s, d in date_objs if d is not None]
-
-    # 申購區間：通常在抽籤日之前（若至少有 2 組日期，取倒數第 3 與第 2 組作為申購起訖日）
-    sub_start_str, sub_start_obj = "未標示", None
-    sub_end_str, sub_end_obj = "未標示", None
-
-    if len(valid_dates) >= 3:
-        sub_start_str, sub_start_obj = valid_dates[-3]
-        sub_end_str, sub_end_obj = valid_dates[-2]
-    elif len(valid_dates) == 2:
-        sub_start_str, sub_start_obj = valid_dates[0]
-        sub_end_str, sub_end_obj = valid_dates[1]
-    elif len(valid_dates) == 1:
-        sub_start_str, sub_start_obj = valid_dates[0]
-        sub_end_str, sub_end_obj = valid_dates[0]
-
-    # 若申購截止日已經過了，就不提醒
-    if sub_end_obj is not None and sub_end_obj < today_taipei:
-        return None
-
-    sub_period = f"{sub_start_str} ~ {sub_end_str}" if sub_start_str != sub
+    cleaned
