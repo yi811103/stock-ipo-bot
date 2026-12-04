@@ -70,6 +70,7 @@ def fetch_latest_close_price(code: str) -> float | None:
     if not stock_code:
         return None
 
+    # 1. 證交所（TWSE）當月個股日成交資訊
     try:
         resp = requests.get(
             "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY",
@@ -91,6 +92,25 @@ def fetch_latest_close_price(code: str) -> float | None:
     except Exception as exc:
         print(f"[CLOSE-TWSE {stock_code}] {exc}", flush=True)
 
+    # 2. 證交所 OpenAPI 全市場最新日收盤備援
+    try:
+        resp = requests.get(
+            "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
+            headers=HEADERS,
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            rows = resp.json()
+            if isinstance(rows, list):
+                for r in rows:
+                    if str(r.get("Code", "")).strip() == stock_code:
+                        val_str = str(r.get("ClosingPrice", "")).replace(",", "").strip()
+                        if re.fullmatch(r"\d+(?:\.\d+)?", val_str):
+                            return float(val_str)
+    except Exception as exc:
+        print(f"[CLOSE-TWSE-ALL {stock_code}] {exc}", flush=True)
+
+    # 3. 櫃買中心（TPEx）上櫃股票行情
     try:
         resp = requests.get(
             "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes",
@@ -148,7 +168,6 @@ def parse_row(source_name: str, cols: list[str], today_taipei: datetime.date) ->
         sub_start_str = valid_dates[0][0]
         sub_end_str, sub_end_obj = valid_dates[0]
 
-    # 申購截止日已過就不提醒
     if sub_end_obj is not None and sub_end_obj < today_taipei:
         print(
             f"[SKIP-EXPIRED] {code} {name} | 申購日:{sub_start_str}~{sub_end_str} < 今天:{today_taipei}",
@@ -174,16 +193,6 @@ def parse_row(source_name: str, cols: list[str], today_taipei: datetime.date) ->
                 price_str = val
                 break
 
-    broker = "未標示"
-    for val in cleaned:
-        if val in (code, name) or re.fullmatch(r"[\d,./-]+", val):
-            continue
-        if "證券" in val or re.fullmatch(r"[\u4e00-\u9fff]{2,8}", val):
-            if not any(k in val for k in ["上市", "上櫃", "增資", "初次", "申購", "抽籤"]):
-                broker = val
-                break
-
-    category = next((c for c in cleaned if "上市" in c or "上櫃" in c or "申購" in c), "")
     unique_id = f"{source_name}-{code}-{sub_period}-{price_str}"
 
     return {
@@ -191,11 +200,9 @@ def parse_row(source_name: str, cols: list[str], today_taipei: datetime.date) ->
         "market": source_name,
         "code": code,
         "name": name or "未知標的",
-        "category": category,
         "sub_period": sub_period,
         "price_str": price_str,
         "price_val": price_val,
-        "broker": broker,
     }
 
 
@@ -233,7 +240,6 @@ def fetch_ipos() -> list[dict]:
 
 
 def format_message(item: dict) -> str:
-    title_extra = f"（{item['category']}）" if item["category"] else ""
     close_price = item.get("close_price")
     if close_price is not None:
         close_line = f"今日收盤：{close_price:g} 元"
@@ -243,15 +249,14 @@ def format_message(item: dict) -> str:
             sign = "+" if diff >= 0 else ""
             close_line += f"（價差 {sign}{diff:.2f} 元 / {sign}{pct:.1f}%）"
     else:
-        close_line = "今日收盤：查無資料"
+        close_line = "今日收盤：查無資料（尚未掛牌或非集中市場日K）"
 
     return (
-        f"📌 台股公開申購提醒{title_extra}\n"
+        f"📌 台股公開申購提醒\n"
         f"股票：{item['code']} {item['name']}\n"
         f"申購日：{item['sub_period']}\n"
         f"承銷價：{item['price_str']} 元\n"
-        f"{close_line}\n"
-        f"券商：{item['broker']}"
+        f"{close_line}"
     )
 
 
