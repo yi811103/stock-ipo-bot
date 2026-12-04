@@ -111,3 +111,165 @@ def fetch_latest_close_price(code: str) -> float | None:
         print(f"[CLOSE-TPEX {stock_code}] {exc}", flush=True)
 
     return None
+
+
+def parse_row(source_name: str, cols: list[str], today_taipei: datetime.date) -> dict | None:
+    cleaned = [re.sub(r"\s+", " ", str(c)).strip() for c in cols if str(c).strip()]
+    if not cleaned:
+        return None
+
+    code = ""
+    code_idx = -1
+    for idx, val in enumerate(cleaned):
+        if re.fullmatch(r"\d{4}[A-Z]?", val):
+            code = val
+            code_idx = idx
+            break
+    if not code:
+        return None
+
+    name = ""
+    if code_idx - 1 >= 0 and not re.fullmatch(r"[\d,./-]+", cleaned[code_idx - 1]):
+        name = cleaned[code_idx - 1]
+    elif code_idx + 1 < len(cleaned) and not re.fullmatch(r"[\d,./-]+", cleaned[code_idx + 1]):
+        name = cleaned[code_idx + 1]
+
+    date_strs = [c for c in cleaned if re.fullmatch(r"\d{2,3}[./-]\d{1,2}[./-]\d{1,2}", c)]
+    valid_dates = [(s, d) for s, d in ((s, roc_to_date(s)) for s in date_strs) if d is not None]
+
+    sub_start_str, sub_end_str, sub_end_obj = "未標示", "未標示", None
+    if len(valid_dates) >= 3:
+        sub_start_str = valid_dates[-3][0]
+        sub_end_str, sub_end_obj = valid_dates[-2]
+    elif len(valid_dates) == 2:
+        sub_start_str = valid_dates[0][0]
+        sub_end_str, sub_end_obj = valid_dates[1]
+    elif len(valid_dates) == 1:
+        sub_start_str = valid_dates[0][0]
+        sub_end_str, sub_end_obj = valid_dates[0]
+
+    # 申購截止日已過就不提醒
+    if sub_end_obj is not None and sub_end_obj < today_taipei:
+        print(
+            f"[SKIP-EXPIRED] {code} {name} | 申購日:{sub_start_str}~{sub_end_str} < 今天:{today_taipei}",
+            flush=True,
+        )
+        return None
+
+    if sub_start_str != sub_end_str:
+        sub_period = f"{sub_start_str} ~ {sub_end_str}"
+    else:
+        sub_period = sub_start_str
+
+    price_val = None
+    price_str = "未標示"
+    draw_str = valid_dates[-1][0] if valid_dates else ""
+    draw_idx = cleaned.index(draw_str) if draw_str in cleaned else len(cleaned)
+    for val in cleaned[max(0, draw_idx - 5) : min(len(cleaned), draw_idx + 2)]:
+        num_str = val.replace(",", "")
+        if re.fullmatch(r"\d+(?:\.\d+)?", num_str):
+            num = float(num_str)
+            if 5 <= num <= 3000 and ("." in num_str or val != cleaned[0]):
+                price_val = num
+                price_str = val
+                break
+
+    broker = "未標示"
+    for val in cleaned:
+        if val in (code, name) or re.fullmatch(r"[\d,./-]+", val):
+            continue
+        if "證券" in val or re.fullmatch(r"[\u4e00-\u9fff]{2,8}", val):
+            if not any(k in val for k in ["上市", "上櫃", "增資", "初次", "申購", "抽籤"]):
+                broker = val
+                break
+
+    category = next((c for c in cleaned if "上市" in c or "上櫃" in c or "申購" in c), "")
+    unique_id = f"{source_name}-{code}-{sub_period}-{price_str}"
+
+    return {
+        "id": unique_id,
+        "market": source_name,
+        "code": code,
+        "name": name or "未知標的",
+        "category": category,
+        "sub_period": sub_period,
+        "price_str": price_str,
+        "price_val": price_val,
+        "broker": broker,
+    }
+
+
+def fetch_ipos() -> list[dict]:
+    items = []
+    tz_tw = datetime.timezone(datetime.timedelta(hours=8))
+    today_taipei = datetime.datetime.now(tz_tw).date()
+    print(f"[INFO] 台北今日日期: {today_taipei}", flush=True)
+
+    for name, url in CUSTOM_SOURCES:
+        resp = requests.get(url, headers=HEADERS, timeout=20)
+        raw_text = resp.content.decode("utf-8", errors="replace").strip()
+        print(f"[{name}] HTTP {resp.status_code} | len={len(raw_text)}", flush=True)
+        if resp.status_code != 200 or not raw_text:
+            continue
+
+        data = json.loads(raw_text)
+        rows = data if isinstance(data, list) else data.get("data", [])
+        print(f"[{name}] 原始列數: {len(rows)}", flush=True)
+
+        for row in rows:
+            if isinstance(row, dict):
+                cols = list(row.values())
+            elif isinstance(row, list):
+                cols = row
+            else:
+                cols = [str(row)]
+
+            parsed = parse_row(name, cols, today_taipei)
+            if parsed:
+                parsed["close_price"] = fetch_latest_close_price(parsed["code"])
+                items.append(parsed)
+
+    return items
+
+
+def format_message(item: dict) -> str:
+    title_extra = f"（{item['category']}）" if item["category"] else ""
+    close_price = item.get("close_price")
+    if close_price is not None:
+        close_line = f"今日收盤：{close_price:g} 元"
+        if item["price_val"] is not None and item["price_val"] > 0:
+            diff = close_price - item["price_val"]
+            pct = (diff / item["price_val"]) * 100
+            sign = "+" if diff >= 0 else ""
+            close_line += f"（價差 {sign}{diff:.2f} 元 / {sign}{pct:.1f}%）"
+    else:
+        close_line = "今日收盤：查無資料"
+
+    return (
+        f"📌 台股公開申購提醒{title_extra}\n"
+        f"股票：{item['code']} {item['name']}\n"
+        f"申購日：{item['sub_period']}\n"
+        f"承銷價：{item['price_str']} 元\n"
+        f"{close_line}\n"
+        f"券商：{item['broker']}"
+    )
+
+
+def main() -> None:
+    notified = load_notified()
+    ipos = fetch_ipos()
+    new_items = [x for x in ipos if x["id"] not in notified]
+    print(f"[RESULT] 符合期間: {len(ipos)} 筆 | 未通知新資料: {len(new_items)} 筆", flush=True)
+
+    for item in new_items[:MAX_NOTIFY_PER_RUN]:
+        send_msg(format_message(item))
+        notified.add(item["id"])
+
+    for item in new_items[MAX_NOTIFY_PER_RUN:]:
+        notified.add(item["id"])
+
+    save_notified(notified)
+
+
+if __name__ == "__main__":
+    main()
