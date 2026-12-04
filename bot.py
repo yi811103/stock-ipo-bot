@@ -22,7 +22,8 @@ HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
     ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8",
+    "Accept": "application/json, text/html, */*",
+    "Referer": "https://www.twse.com.tw/zh/announcement/public.html",
 }
 
 
@@ -48,27 +49,20 @@ def send_msg(text: str) -> None:
     res.raise_for_status()
 
 
-def fetch_ipos() -> tuple[list[dict], list[str]]:
-    sources = [
-        ("TWSE-OpenAPI", "https://openapi.twse.com.tw/v1/announcement/publicInfo"),
-        ("TWSE-RWD", "https://www.twse.com.tw/rwd/zh/announcement/public?response=json"),
-        ("TPEx-IPO", "https://www.tpex.org.tw/openapi/v1/tpex_ipo_subscription"),
-    ]
-
+def fetch_custom_ipos() -> tuple[list[dict], list[str]]:
     items: list[dict] = []
     logs: list[str] = []
 
-    for name, url in sources:
+    for name, url in CUSTOM_SOURCES:
         try:
             resp = requests.get(url, headers=HEADERS, timeout=20)
             raw_text = resp.content.decode("utf-8", errors="replace").strip()
-            preview = re.sub(r"\s+", " ", raw_text[:250])
-            logs.append(f"[{name}] HTTP {resp.status_code} | len={len(raw_text)} | preview={preview}")
+            preview = re.sub(r"\s+", " ", raw_text[:200])
+            logs.append(f"[{name}] HTTP {resp.status_code} | len={len(raw_text)} | {preview}")
 
             if resp.status_code != 200 or not raw_text:
                 continue
 
-            # 1. 嘗試解析 JSON
             try:
                 data = json.loads(raw_text)
                 rows = data if isinstance(data, list) else data.get("data", [])
@@ -94,9 +88,7 @@ def fetch_ipos() -> tuple[list[dict], list[str]]:
             except json.JSONDecodeError:
                 pass
 
-            # 2. 若非 JSON，改用 HTML 解析表格列
             soup = BeautifulSoup(raw_text, "html.parser")
-            table_rows = 0
             for tr in soup.select("table tr"):
                 cols = [td.get_text(" ", strip=True) for td in tr.select("th, td")]
                 if len(cols) < 2:
@@ -104,7 +96,6 @@ def fetch_ipos() -> tuple[list[dict], list[str]]:
                 row_str = " | ".join(cols)
                 code_match = re.search(r"\b(\d{4}[A-Z0-9]*)\b", row_str)
                 if code_match:
-                    table_rows += 1
                     items.append(
                         {
                             "id": f"{name}-{row_str}",
@@ -113,8 +104,6 @@ def fetch_ipos() -> tuple[list[dict], list[str]]:
                             "summary": row_str,
                         }
                     )
-            logs.append(f"[{name}] HTML 符合代號列數={table_rows}")
-
         except Exception as exc:
             logs.append(f"[{name}] 錯誤: {type(exc).__name__}: {exc}")
 
@@ -123,7 +112,7 @@ def fetch_ipos() -> tuple[list[dict], list[str]]:
 
 def main() -> None:
     notified = load_notified()
-    ipos, logs = fetch_ipos()
+    ipos, logs = fetch_custom_ipos()
     log_text = "\n".join(logs)
     print(log_text)
     print(f"總計抓到 {len(ipos)} 筆資料")
