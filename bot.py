@@ -232,14 +232,11 @@ def fetch_ipos() -> list[dict]:
             continue
 
         data = json.loads(raw_text)
-        rows = data if isinstance(data, list) else data.get("data", [])
-        latest_rows = rows[:MAX_CHECK_ROWS]
-        print(
-            f"[{name}] 原始列數: {len(rows)} | 僅判斷最新 {len(latest_rows)} 筆",
-            flush=True,
-        )
+        all_rows = data if isinstance(data, list) else data.get("data", [])
+        rows = all_rows[:MAX_CHECK_ROWS]
+        print(f"[{name}] 取最新 {len(rows)} 筆判斷", flush=True)
 
-        for row in latest_rows:
+        for row in rows:
             if isinstance(row, dict):
                 cols = list(row.values())
             elif isinstance(row, list):
