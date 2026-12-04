@@ -6,6 +6,7 @@ import requests
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 STATE_FILE = "notified.json"
+DEBUG_ALWAYS_REPORT = False  # 設為 True 可在無新資料時也發一則狀態訊息
 
 HEADERS = {
     "User-Agent": (
@@ -40,9 +41,6 @@ def send_msg(text: str) -> None:
 
 
 def fetch_from_endpoints() -> tuple[list[dict], list[str]]:
-    """
-    嘗試抓取證交所 / 櫃買中心公開申購相關資料來源，並回傳解析結果與除錯摘要
-    """
     endpoints = [
         ("TWSE-OpenAPI", "https://openapi.twse.com.tw/v1/announcement/publicInfo"),
         ("TWSE-RWD", "https://www.twse.com.tw/rwd/zh/announcement/public?response=json"),
@@ -63,6 +61,7 @@ def fetch_from_endpoints() -> tuple[list[dict], list[str]]:
 
             data = json.loads(raw_text)
             rows = data if isinstance(data, list) else data.get("data", [])
+            logs.append(f"[{source_name}] rows={len(rows)}")
 
             for row in rows:
                 if isinstance(row, dict):
@@ -96,10 +95,31 @@ def main() -> None:
     ipos, logs = fetch_from_endpoints()
     log_text = "\n".join(logs)
     print(log_text)
-    print(f"共抓到 {len(ipos)} 筆資料")
+    print(f"總計抓到 {len(ipos)} 筆資料")
 
-    if not ipos:
-        send_msg(f"⚠️ 尚未抓到公開申購資料\n{log_text}")
+    new_items = [x for x in ipos if x["id"] not in notified]
+    print(f"未通知新資料：{len(new_items)} 筆")
+
+    if not new_items:
+        if DEBUG_ALWAYS_REPORT:
+            send_msg(f"ℹ️ 目前無新抽籤資料（總計 {len(ipos)} 筆）\n{log_text}")
         return
 
-    new
+    for item in new_items[:10]:
+        msg = (
+            f"📢 公開申購提醒（{item['market']}）\n"
+            f"代號：{item['code']}\n"
+            f"明細：{item['summary'][:500]}"
+        )
+        send_msg(msg)
+        notified.add(item["id"])
+
+    for item in new_items[10:]:
+        notified.add(item["id"])
+
+    save_notified(notified)
+    print(f"已推播 {min(len(new_items), 10)} 筆，共紀錄 {len(new_items)} 筆")
+
+
+if __name__ == "__main__":
+    main()
