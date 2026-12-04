@@ -1,6 +1,6 @@
 import requests
 
-WEBAPP_URL = "https://script.google.com/macros/s/AKfycbwS8-qdPCfhrmFEtD7m8wf1Te64EH_dIbGsDj3tTr9U/exec"
+WEBAPP_URL = "https://script.google.com/macros/s/AKfycbz7gGA5XoV1BXPIQ_jAsYul4vZa1mu336PieBqt9jsqyYB9fbt1xj9E9mKTmPSyX4Bu/exec"
 
 payload = {
     "items": [
