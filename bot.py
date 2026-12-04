@@ -2,11 +2,12 @@ import json
 import os
 import re
 import requests
+from bs4 import BeautifulSoup
 
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 STATE_FILE = "notified.json"
-DEBUG_ALWAYS_REPORT = False  # 設為 True 可在無新資料時也發一則狀態訊息
+DEBUG_ALWAYS_REPORT = False
 
 HEADERS = {
     "User-Agent": (
@@ -14,7 +15,7 @@ HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
     ),
-    "Accept": "application/json, text/plain, */*",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8",
 }
 
 
@@ -40,59 +41,82 @@ def send_msg(text: str) -> None:
     res.raise_for_status()
 
 
-def fetch_from_endpoints() -> tuple[list[dict], list[str]]:
-    endpoints = [
+def fetch_ipos() -> tuple[list[dict], list[str]]:
+    sources = [
         ("TWSE-OpenAPI", "https://openapi.twse.com.tw/v1/announcement/publicInfo"),
         ("TWSE-RWD", "https://www.twse.com.tw/rwd/zh/announcement/public?response=json"),
-        ("TPEx-OpenAPI", "https://www.tpex.org.tw/openapi/v1/tpex_ipo_subscription"),
+        ("TPEx-IPO", "https://www.tpex.org.tw/openapi/v1/tpex_ipo_subscription"),
     ]
 
     items: list[dict] = []
     logs: list[str] = []
 
-    for source_name, url in endpoints:
+    for name, url in sources:
         try:
             resp = requests.get(url, headers=HEADERS, timeout=20)
-            raw_text = resp.content.decode("utf-8", errors="replace")
-            logs.append(f"[{source_name}] HTTP {resp.status_code} | len={len(raw_text)}")
+            raw_text = resp.content.decode("utf-8", errors="replace").strip()
+            preview = re.sub(r"\s+", " ", raw_text[:250])
+            logs.append(f"[{name}] HTTP {resp.status_code} | len={len(raw_text)} | preview={preview}")
 
-            if resp.status_code != 200:
+            if resp.status_code != 200 or not raw_text:
                 continue
 
-            data = json.loads(raw_text)
-            rows = data if isinstance(data, list) else data.get("data", [])
-            logs.append(f"[{source_name}] rows={len(rows)}")
+            # 1. 嘗試解析 JSON
+            try:
+                data = json.loads(raw_text)
+                rows = data if isinstance(data, list) else data.get("data", [])
+                for row in rows:
+                    row_str = (
+                        " | ".join(f"{k}:{v}" for k, v in row.items() if v)
+                        if isinstance(row, dict)
+                        else " | ".join(str(c).strip() for c in row if str(c).strip())
+                        if isinstance(row, list)
+                        else str(row).strip()
+                    )
+                    code_match = re.search(r"\b(\d{4}[A-Z0-9]*)\b", row_str)
+                    if code_match:
+                        items.append(
+                            {
+                                "id": f"{name}-{row_str}",
+                                "market": name,
+                                "code": code_match.group(1),
+                                "summary": row_str,
+                            }
+                        )
+                continue
+            except json.JSONDecodeError:
+                pass
 
-            for row in rows:
-                if isinstance(row, dict):
-                    row_str = " | ".join(f"{k}:{v}" for k, v in row.items() if v)
-                elif isinstance(row, list):
-                    row_str = " | ".join(str(c).strip() for c in row if str(c).strip())
-                else:
-                    row_str = str(row).strip()
-
-                if not row_str:
+            # 2. 若非 JSON，改用 HTML 解析表格列
+            soup = BeautifulSoup(raw_text, "html.parser")
+            table_rows = 0
+            for tr in soup.select("table tr"):
+                cols = [td.get_text(" ", strip=True) for td in tr.select("th, td")]
+                if len(cols) < 2:
                     continue
-
+                row_str = " | ".join(cols)
                 code_match = re.search(r"\b(\d{4}[A-Z0-9]*)\b", row_str)
-                code = code_match.group(1) if code_match else "申購"
-                items.append(
-                    {
-                        "id": f"{source_name}-{row_str}",
-                        "market": source_name,
-                        "code": code,
-                        "summary": row_str,
-                    }
-                )
+                if code_match:
+                    table_rows += 1
+                    items.append(
+                        {
+                            "id": f"{name}-{row_str}",
+                            "market": name,
+                            "code": code_match.group(1),
+                            "summary": row_str,
+                        }
+                    )
+            logs.append(f"[{name}] HTML 符合代號列數={table_rows}")
+
         except Exception as exc:
-            logs.append(f"[{source_name}] 錯誤: {type(exc).__name__}: {exc}")
+            logs.append(f"[{name}] 錯誤: {type(exc).__name__}: {exc}")
 
     return items, logs
 
 
 def main() -> None:
     notified = load_notified()
-    ipos, logs = fetch_from_endpoints()
+    ipos, logs = fetch_ipos()
     log_text = "\n".join(logs)
     print(log_text)
     print(f"總計抓到 {len(ipos)} 筆資料")
