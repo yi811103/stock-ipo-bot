@@ -84,12 +84,13 @@ def extract_short_tag(cols: list[str]) -> str:
     return ""
 
 
-def fetch_latest_close_price(code: str) -> float | None:
+def fetch_latest_close_info(code: str) -> tuple[float | None, str]:
+    """回傳 (最新收盤價, 資料日期字串)"""
     stock_code = re.sub(r"[A-Za-z]+$", "", code).strip()
     if not stock_code:
-        return None
+        return None, ""
 
-    # 1. 證交所（TWSE）當月個股日成交資訊
+    # 1. 證交所（TWSE）當月個股日成交資訊（收盤通常在第 6 欄，日期在第 0 欄）
     try:
         resp = requests.get(
             "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY",
@@ -101,13 +102,18 @@ def fetch_latest_close_price(code: str) -> float | None:
             rows = resp.json().get("data", [])
             if rows:
                 last_row = rows[-1]
+                trade_date = str(last_row[0]).strip() if len(last_row) > 0 else ""
                 for idx in (6, 7, 5):
                     if idx < len(last_row):
                         val_str = str(last_row[idx]).replace(",", "").strip()
                         if re.fullmatch(r"\d+(?:\.\d+)?", val_str):
                             price = float(val_str)
                             if 0.1 < price < 10000:
-                                return price
+                                print(
+                                    f"[CLOSE] {stock_code} -> {price:g} (來源: STOCK_DAY, 日期: {trade_date})",
+                                    flush=True,
+                                )
+                                return price, trade_date
     except Exception as exc:
         print(f"[CLOSE-TWSE {stock_code}] {exc}", flush=True)
 
@@ -124,8 +130,14 @@ def fetch_latest_close_price(code: str) -> float | None:
                 for r in rows:
                     if str(r.get("Code", "")).strip() == stock_code:
                         val_str = str(r.get("ClosingPrice", "")).replace(",", "").strip()
+                        trade_date = str(r.get("Date", "")).strip()
                         if re.fullmatch(r"\d+(?:\.\d+)?", val_str):
-                            return float(val_str)
+                            price = float(val_str)
+                            print(
+                                f"[CLOSE] {stock_code} -> {price:g} (來源: STOCK_DAY_ALL, 日期: {trade_date})",
+                                flush=True,
+                            )
+                            return price, trade_date
     except Exception as exc:
         print(f"[CLOSE-TWSE-ALL {stock_code}] {exc}", flush=True)
 
@@ -145,11 +157,17 @@ def fetch_latest_close_price(code: str) -> float | None:
                             if key in r and r[key]:
                                 val_str = str(r[key]).replace(",", "").strip()
                                 if re.fullmatch(r"\d+(?:\.\d+)?", val_str):
-                                    return float(val_str)
+                                    price = float(val_str)
+                                    print(
+                                        f"[CLOSE] {stock_code} -> {price:g} (來源: TPEx)",
+                                        flush=True,
+                                    )
+                                    return price, ""
     except Exception as exc:
         print(f"[CLOSE-TPEX {stock_code}] {exc}", flush=True)
 
-    return None
+    print(f"[NO-CLOSE] {stock_code}（查無上市/上櫃日收盤）", flush=True)
+    return None, ""
 
 
 def parse_row(source_name: str, cols: list[str], today_taipei: datetime.date) -> dict | None:
@@ -255,7 +273,9 @@ def fetch_ipos() -> list[dict]:
 
             parsed = parse_row(name, cols, today_taipei)
             if parsed:
-                parsed["close_price"] = fetch_latest_close_price(parsed["code"])
+                close_price, close_date = fetch_latest_close_info(parsed["code"])
+                parsed["close_price"] = close_price
+                parsed["close_date"] = close_date
                 items.append(parsed)
 
     return items
@@ -264,13 +284,18 @@ def fetch_ipos() -> list[dict]:
 def format_message(item: dict) -> str:
     tag_str = f"（{item['tag']}）" if item.get("tag") else ""
     close_price = item.get("close_price")
+    close_date = item.get("close_date", "").strip()
+    date_tag = f" / {close_date}" if close_date else ""
+
     if close_price is not None:
         close_line = f"今日收盤：{close_price:g} 元"
         if item["price_val"] is not None and item["price_val"] > 0:
             diff = close_price - item["price_val"]
             pct = (diff / item["price_val"]) * 100
             sign = "+" if diff >= 0 else ""
-            close_line += f"（價差 {sign}{diff:.2f} 元 / {sign}{pct:.1f}%）"
+            close_line += f"（價差 {sign}{diff:.2f} 元 / {sign}{pct:.1f}%{date_tag}）"
+        elif close_date:
+            close_line += f"（{close_date}）"
     else:
         close_line = "今日收盤：查無資料"
 
