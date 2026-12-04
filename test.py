@@ -1,6 +1,10 @@
+import os
 import requests
 
-WEBAPP_URL = "https://script.google.com/macros/s/AKfycbz7gGA5XoV1BXPIQ_jAsYul4vZa1mu336PieBqt9jsqyYB9fbt1xj9E9mKTmPSyX4Bu/exec"
+WEBAPP_URL = os.environ.get(
+    "GSHEET_WEBAPP_URL",
+    "https://script.google.com/macros/s/AKfycbz7gGA5XoV1BXPIQ_jAsYul4vZa1mu336PieBqt9jsqyYB9fbt1xj9E9mKTmPSyX4Bu/exec",
+)
 
 payload = {
     "items": [
