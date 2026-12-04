@@ -66,11 +66,21 @@ def roc_to_date(roc_str: str) -> datetime.date | None:
         return None
 
 
+def extract_short_tag(cols: list[str]) -> str:
+    """從欄位中萃取簡短申購標籤（如 初上市、初上櫃、增資）"""
+    joined = " ".join(str(c) for c in cols)
+    for tag in ("初上市", "初上櫃", "上市增資", "上櫃增資", "現金增資", "增資", "申購"):
+        if tag in joined:
+            return tag
+    return ""
+
+
 def fetch_latest_close_price(code: str) -> float | None:
     stock_code = re.sub(r"[A-Za-z]+$", "", code).strip()
     if not stock_code:
         return None
 
+    # 1. 證交所（TWSE）當月個股日成交資訊
     try:
         resp = requests.get(
             "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY",
@@ -92,6 +102,7 @@ def fetch_latest_close_price(code: str) -> float | None:
     except Exception as exc:
         print(f"[CLOSE-TWSE {stock_code}] {exc}", flush=True)
 
+    # 2. 證交所 OpenAPI 全市場最新日收盤備援
     try:
         resp = requests.get(
             "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
@@ -109,6 +120,7 @@ def fetch_latest_close_price(code: str) -> float | None:
     except Exception as exc:
         print(f"[CLOSE-TWSE-ALL {stock_code}] {exc}", flush=True)
 
+    # 3. 櫃買中心（TPEx）上櫃股票行情
     try:
         resp = requests.get(
             "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes",
@@ -191,6 +203,7 @@ def parse_row(source_name: str, cols: list[str], today_taipei: datetime.date) ->
                 price_str = val
                 break
 
+    tag = extract_short_tag(cleaned)
     unique_id = f"{source_name}-{code}-{sub_period}-{price_str}"
 
     return {
@@ -198,6 +211,7 @@ def parse_row(source_name: str, cols: list[str], today_taipei: datetime.date) ->
         "market": source_name,
         "code": code,
         "name": name or "未知標的",
+        "tag": tag,
         "sub_period": sub_period,
         "price_str": price_str,
         "price_val": price_val,
@@ -242,6 +256,7 @@ def fetch_ipos() -> list[dict]:
 
 
 def format_message(item: dict) -> str:
+    tag_str = f"（{item['tag']}）" if item.get("tag") else ""
     close_price = item.get("close_price")
     if close_price is not None:
         close_line = f"今日收盤：{close_price:g} 元"
@@ -251,11 +266,10 @@ def format_message(item: dict) -> str:
             sign = "+" if diff >= 0 else ""
             close_line += f"（價差 {sign}{diff:.2f} 元 / {sign}{pct:.1f}%）"
     else:
-        close_line = "今日收盤：查無資料（尚未掛牌或非集中市場日K）"
+        close_line = "今日收盤：查無資料"
 
     return (
-        f"📌 台股公開申購提醒\n"
-        f"股票：{item['code']} {item['name']}\n"
+        f"📌 {item['code']} {item['name']}{tag_str}\n"
         f"申購日：{item['sub_period']}\n"
         f"承銷價：{item['price_str']} 元\n"
         f"{close_line}"
