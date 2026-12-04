@@ -29,44 +29,35 @@ def save_notified(data: set[str]) -> None:
         json.dump(sorted(data), f, ensure_ascii=False, indent=2)
 
 
-def fetch_twse_ipos() -> list[dict]:
-    """
-    抓取證交所（TWSE）公開申購公告列表
-    """
-    url = "https://www.twse.com.tw/rwd/zh/announcement/publicSubscription"
-    resp = requests.get(url, headers=HEADERS, timeout=20)
-    resp.raise_for_status()
+def send_msg(text: str) -> None:
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    res = requests.post(
+        url,
+        json={"chat_id": CHAT_ID, "text": text[:4000]},
+        timeout=15,
+    )
+    res.raise_for_status()
 
-    # 證交所 RWD 頁面有時回傳 JSON，有時回傳 HTML，分流處理
-    content_type = resp.headers.get("Content-Type", "")
+
+def fetch_twse_public() -> tuple[list[dict], str]:
+    url = "https://www.twse.com.tw/zh/announcement/public.html"
+    resp = requests.get(url, headers=HEADERS, timeout=20, verify=True)
+    status_info = f"HTTP {resp.status_code} | len={len(resp.text)} | URL={resp.url}"
+
+    soup = BeautifulSoup(resp.text, "html.parser")
     items: list[dict] = []
 
-    if "application/json" in content_type:
-        data = resp.json()
-        rows = data.get("data", [])
-        for row in rows:
-            text_row = " | ".join(str(c).strip() for c in row)
-            code_match = re.search(r"\b(\d{4}[A-Z0-9]*)\b", text_row)
-            code = code_match.group(1) if code_match else ""
-            unique_id = f"TWSE-{text_row}"
-            items.append(
-                {
-                    "id": unique_id,
-                    "market": "上市",
-                    "code": code,
-                    "summary": text_row,
-                }
-            )
-    else:
-        soup = BeautifulSoup(resp.text, "html.parser")
-        for tr in soup.select("table tr"):
-            cols = [td.get_text(" ", strip=True) for td in tr.select("th, td")]
-            if len(cols) < 3:
-                continue
-            row_str = " | ".join(cols)
-            code_match = re.search(r"\b(\d{4}[A-Z0-9]*)\b", row_str)
-            if not code_match:
-                continue
+    # 1. 先嘗試抓表格列
+    for tr in soup.select("table tr"):
+        cols = [td.get_text(" ", strip=True) for td in tr.select("th, td")]
+        if len(cols) < 2:
+            continue
+        row_str = " | ".join(cols)
+        # 排除表頭或無效列
+        if any(k in row_str for k in ["證券代號", "申購開始日", "抽籤日期"]):
+            continue
+        code_match = re.search(r"\b(\d{4}[A-Z0-9]*)\b", row_str)
+        if code_match:
             code = code_match.group(1)
             items.append(
                 {
@@ -77,23 +68,26 @@ def fetch_twse_ipos() -> list[dict]:
                 }
             )
 
-    return items
-
-
-def send_msg(text: str) -> None:
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    res = requests.post(
-        url,
-        json={"chat_id": CHAT_ID, "text": text},
-        timeout=15,
-    )
-    res.raise_for_status()
+    # 2. 若表格沒抓到，擷取頁面純文字前段做除錯參考
+    plain_lines = [
+        line.strip()
+        for line in soup.get_text("\n").splitlines()
+        if line.strip()
+    ]
+    sample_text = "\n".join(plain_lines[:25])
+    return items, f"{status_info}\n\n[頁面片段]\n{sample_text}"
 
 
 def main() -> None:
     notified = load_notified()
-    ipos = fetch_twse_ipos()
+    ipos, debug_info = fetch_twse_public()
     print(f"共抓到 {len(ipos)} 筆申購資料")
+    print(debug_info)
+
+    if not ipos:
+        # 抓到 0 筆時發送一次除錯資訊，方便判斷是空資料還是前端渲染
+        send_msg(f"⚠️ 本次抓到 0 筆申購資料\n{debug_info}")
+        return
 
     new_items = [x for x in ipos if x["id"] not in notified]
     if not new_items:
@@ -103,7 +97,7 @@ def main() -> None:
     for item in new_items:
         msg = (
             f"📢 新的台股申購／抽籤提醒（{item['market']}）\n"
-            f"代號：{item['code'] or '詳見明細'}\n"
+            f"代號：{item['code']}\n"
             f"資訊：{item['summary']}"
         )
         send_msg(msg)
