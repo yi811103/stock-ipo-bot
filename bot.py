@@ -84,6 +84,17 @@ def extract_short_tag(cols: list[str]) -> str:
     return ""
 
 
+def _parse_float_price(raw_val: object) -> float | None:
+    if raw_val is None:
+        return None
+    s = str(raw_val).replace(",", "").strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", s):
+        val = float(s)
+        if 0.1 <= val <= 10000:
+            return val
+    return None
+
+
 def _query_twse_stock_day(stock_code: str) -> tuple[float | None, str, str]:
     try:
         resp = requests.get(
@@ -99,11 +110,9 @@ def _query_twse_stock_day(stock_code: str) -> tuple[float | None, str, str]:
                 trade_date = str(last_row[0]).strip() if len(last_row) > 0 else ""
                 for idx in (6, 7, 5):
                     if idx < len(last_row):
-                        val_str = str(last_row[idx]).replace(",", "").strip()
-                        if re.fullmatch(r"\d+(?:\.\d+)?", val_str):
-                            price = float(val_str)
-                            if 0.1 < price < 10000:
-                                return price, trade_date, "上市收盤"
+                        price = _parse_float_price(last_row[idx])
+                        if price is not None:
+                            return price, trade_date, "上市收盤"
     except Exception as exc:
         print(f"[CLOSE-TWSE {stock_code}] {exc}", flush=True)
     return None, "", ""
@@ -121,10 +130,10 @@ def _query_twse_all(stock_code: str) -> tuple[float | None, str, str]:
             if isinstance(rows, list):
                 for r in rows:
                     if str(r.get("Code", "")).strip() == stock_code:
-                        val_str = str(r.get("ClosingPrice", "")).replace(",", "").strip()
+                        price = _parse_float_price(r.get("ClosingPrice"))
                         trade_date = str(r.get("Date", "")).strip()
-                        if re.fullmatch(r"\d+(?:\.\d+)?", val_str):
-                            return float(val_str), trade_date, "上市收盤"
+                        if price is not None:
+                            return price, trade_date, "上市收盤"
     except Exception as exc:
         print(f"[CLOSE-TWSE-ALL {stock_code}] {exc}", flush=True)
     return None, "", ""
@@ -143,70 +152,64 @@ def _query_tpex_mainboard(stock_code: str) -> tuple[float | None, str, str]:
                 for r in rows:
                     if str(r.get("SecuritiesCompanyCode", "")).strip() == stock_code:
                         for key in ("Close", "ClosingPrice", "收盤"):
-                            if key in r and r[key]:
-                                val_str = str(r[key]).replace(",", "").strip()
-                                if re.fullmatch(r"\d+(?:\.\d+)?", val_str):
-                                    return float(val_str), "", "上櫃收盤"
+                            price = _parse_float_price(r.get(key))
+                            if price is not None:
+                                return price, "", "上櫃收盤"
     except Exception as exc:
         print(f"[CLOSE-TPEX {stock_code}] {exc}", flush=True)
     return None, "", ""
 
 
-def _query_tpex_emerging(stock_code: str) -> tuple[float | None, str, str]:
-    try:
-        resp = requests.get(
-            "https://www.tpex.org.tw/openapi/v1/tpex_esb_latest_statistics",
-            headers=HEADERS,
-            timeout=15,
-        )
-        text = resp.text.strip()
-        if resp.status_code != 200 or not text or not text.startswith(("[", "{")):
-            print(
-                f"[CLOSE-EMERGING {stock_code}] 非 JSON 回應 (HTTP {resp.status_code})",
-                flush=True,
-            )
-            return None, "", ""
-
-        rows = resp.json()
-        if isinstance(rows, list):
-            for r in rows:
-                if not isinstance(r, dict):
-                    continue
-                row_code = str(
-                    r.get("SecuritiesCompanyCode") or r.get("Code") or r.get("股票代號") or ""
-                ).strip()
-                if row_code == stock_code:
-                    for key in (
-                        "AveragePrice",
-                        "ClosingPrice",
-                        "Close",
-                        "RecentTransactionPrice",
-                        "均價",
-                        "收盤",
-                        "成交",
-                    ):
-                        val = r.get(key)
-                        if val is not None and str(val).strip():
-                            val_str = str(val).replace(",", "").strip()
-                            if re.fullmatch(r"\d+(?:\.\d+)?", val_str):
-                                return float(val_str), "", f"興櫃-{key}"
-    except Exception as exc:
-        print(f"[CLOSE-EMERGING {stock_code}] {exc}", flush=True)
+def _query_public_ref_page(stock_code: str) -> tuple[float | None, str, str]:
+    """從公開申購／行情頁面嘗試擷取參考市價（若頁面無對應資料則安全略過）"""
+    candidate_urls = [
+        f"https://www.tpex.org.tw/web/stock/emergingstock/trading/broker_trades/emg_quotes_result.php?l=zh-tw&stk_code={stock_code}",
+    ]
+    for url in candidate_urls:
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=12)
+            if resp.status_code != 200 or not resp.text:
+                continue
+            text = resp.text.strip()
+            if text.startswith(("[", "{")):
+                data = json.loads(text)
+                rows = data if isinstance(data, list) else data.get("data", [])
+                for r in rows if isinstance(rows, list) else []:
+                    row_str = json.dumps(r, ensure_ascii=False)
+                    if stock_code in row_str and isinstance(r, dict):
+                        for k, v in r.items():
+                            if any(w in str(k).lower() for w in ("price", "avg", "close", "均價", "成交", "參考")):
+                                p = _parse_float_price(v)
+                                if p is not None:
+                                    return p, "", "參考價"
+            else:
+                # 若為 HTML，嘗試找代號附近帶有小數或合理股價的數值
+                plain = re.sub(r"<[^>]+>", " ", text)
+                plain = re.sub(r"\s+", " ", plain)
+                m = re.search(rf"\b{re.escape(stock_code)}\b.{{0,120}}?(\d{{2,4}}\.\d{{1,2}})", plain)
+                if m:
+                    p = _parse_float_price(m.group(1))
+                    if p is not None:
+                        return p, "", "參考價"
+        except Exception as exc:
+            print(f"[REF-PAGE {stock_code}] {exc}", flush=True)
     return None, "", ""
 
 
-def fetch_latest_close_info(code: str, tag: str = "") -> tuple[float | None, str, str]:
-    """依申購類別調整查價順序：回傳 (價格, 日期, 來源標籤)"""
+def fetch_latest_close_info(
+    code: str,
+    tag: str = "",
+    fallback_ref_price: float | None = None,
+) -> tuple[float | None, str, str]:
+    """改寫版：依序查詢上市/上櫃收盤 -> 公開參考頁 -> 公告列附帶參考價"""
     stock_code = re.sub(r"[A-Za-z]+$", "", code).strip()
     if not stock_code:
         return None, "", ""
 
     if tag == "初上櫃":
-        order = [_query_tpex_mainboard, _query_tpex_emerging, _query_twse_all, _query_twse_stock_day]
-    elif tag == "初上市":
-        order = [_query_twse_stock_day, _query_twse_all, _query_tpex_emerging, _query_tpex_mainboard]
+        order = [_query_tpex_mainboard, _query_twse_all, _query_twse_stock_day, _query_public_ref_page]
     else:
-        order = [_query_twse_stock_day, _query_twse_all, _query_tpex_mainboard, _query_tpex_emerging]
+        order = [_query_twse_stock_day, _query_twse_all, _query_tpex_mainboard, _query_public_ref_page]
 
     for fn in order:
         price, trade_date, src_label = fn(stock_code)
@@ -217,7 +220,14 @@ def fetch_latest_close_info(code: str, tag: str = "") -> tuple[float | None, str
             )
             return price, trade_date, src_label
 
-    print(f"[NO-CLOSE] {stock_code}（上市/上櫃/興櫃皆查無資料）", flush=True)
+    if fallback_ref_price is not None:
+        print(
+            f"[CLOSE] {stock_code} -> {fallback_ref_price:g} (來源: 公告參考價)",
+            flush=True,
+        )
+        return fallback_ref_price, "", "參考價"
+
+    print(f"[NO-CLOSE] {stock_code}（查無收盤或參考價）", flush=True)
     return None, "", ""
 
 
@@ -263,23 +273,26 @@ def parse_row(source_name: str, cols: list[str], today_taipei: datetime.date) ->
         )
         return None
 
-    if sub_start_str != sub_end_str:
-        sub_period = f"{sub_start_str} ~ {sub_end_str}"
-    else:
-        sub_period = sub_start_str
+    sub_period = f"{sub_start_str} ~ {sub_end_str}" if sub_start_str != sub_end_str else sub_start_str
 
     price_val = None
     price_str = "未標示"
+    fallback_ref_price = None
     draw_str = valid_dates[-1][0] if valid_dates else ""
     draw_idx = cleaned.index(draw_str) if draw_str in cleaned else len(cleaned)
-    for val in cleaned[max(0, draw_idx - 5) : min(len(cleaned), draw_idx + 2)]:
+
+    candidate_prices: list[tuple[float, str]] = []
+    for val in cleaned[max(0, draw_idx - 5) : min(len(cleaned), draw_idx + 3)]:
         num_str = val.replace(",", "")
         if re.fullmatch(r"\d+(?:\.\d+)?", num_str):
             num = float(num_str)
             if 5 <= num <= 3000 and ("." in num_str or val != cleaned[0]):
-                price_val = num
-                price_str = val
-                break
+                candidate_prices.append((num, val))
+
+    if candidate_prices:
+        price_val, price_str = candidate_prices[0]
+        if len(candidate_prices) >= 2:
+            fallback_ref_price = candidate_prices[1][0]
 
     tag = extract_short_tag(cleaned)
     unique_id = f"{source_name}-{code}-{sub_period}-{price_str}"
@@ -293,6 +306,7 @@ def parse_row(source_name: str, cols: list[str], today_taipei: datetime.date) ->
         "sub_period": sub_period,
         "price_str": price_str,
         "price_val": price_val,
+        "fallback_ref_price": fallback_ref_price,
     }
 
 
@@ -325,7 +339,9 @@ def fetch_ipos() -> list[dict]:
             parsed = parse_row(name, cols, today_taipei)
             if parsed:
                 close_price, close_date, src_label = fetch_latest_close_info(
-                    parsed["code"], parsed.get("tag", "")
+                    parsed["code"],
+                    parsed.get("tag", ""),
+                    parsed.get("fallback_ref_price"),
                 )
                 parsed["close_price"] = close_price
                 parsed["close_date"] = close_date
@@ -342,8 +358,8 @@ def format_message(item: dict) -> str:
     close_date = item.get("close_date", "").strip()
 
     if close_price is not None:
-        prefix = "今日收盤" if src_label == "上市收盤" else f"{src_label}參考"
-        close_line = f"{prefix}：{close_price:g} 元"
+        label_prefix = "今日收盤" if src_label == "上市收盤" else src_label or "參考市價"
+        close_line = f"{label_prefix}：{close_price:g} 元"
         extra_parts = []
         if item["price_val"] is not None and item["price_val"] > 0:
             diff = close_price - item["price_val"]
@@ -355,7 +371,7 @@ def format_message(item: dict) -> str:
         if extra_parts:
             close_line += f"（{' / '.join(extra_parts)}）"
     else:
-        close_line = "今日收盤：查無資料"
+        close_line = "參考市價：查無資料"
 
     return (
         f"📌 {item['code']} {item['name']}{tag_str}\n"
