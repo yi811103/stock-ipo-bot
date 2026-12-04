@@ -155,20 +155,41 @@ def _query_tpex_mainboard(stock_code: str) -> tuple[float | None, str, str]:
 def _query_tpex_emerging(stock_code: str) -> tuple[float | None, str, str]:
     try:
         resp = requests.get(
-            "https://www.tpex.org.tw/openapi/v1/tpex_emerging_quotes",
+            "https://www.tpex.org.tw/openapi/v1/tpex_esb_latest_statistics",
             headers=HEADERS,
             timeout=15,
         )
-        if resp.status_code == 200:
-            rows = resp.json()
-            if isinstance(rows, list):
-                for r in rows:
-                    if str(r.get("SecuritiesCompanyCode", "")).strip() == stock_code:
-                        for key in ("AveragePrice", "Close", "ClosingPrice", "均價", "收盤"):
-                            if key in r and r[key]:
-                                val_str = str(r[key]).replace(",", "").strip()
-                                if re.fullmatch(r"\d+(?:\.\d+)?", val_str):
-                                    return float(val_str), "", "興櫃"
+        text = resp.text.strip()
+        if resp.status_code != 200 or not text or not text.startswith(("[", "{")):
+            print(
+                f"[CLOSE-EMERGING {stock_code}] 非 JSON 回應 (HTTP {resp.status_code})",
+                flush=True,
+            )
+            return None, "", ""
+
+        rows = resp.json()
+        if isinstance(rows, list):
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                row_code = str(
+                    r.get("SecuritiesCompanyCode") or r.get("Code") or r.get("股票代號") or ""
+                ).strip()
+                if row_code == stock_code:
+                    for key in (
+                        "AveragePrice",
+                        "ClosingPrice",
+                        "Close",
+                        "RecentTransactionPrice",
+                        "均價",
+                        "收盤",
+                        "成交",
+                    ):
+                        val = r.get(key)
+                        if val is not None and str(val).strip():
+                            val_str = str(val).replace(",", "").strip()
+                            if re.fullmatch(r"\d+(?:\.\d+)?", val_str):
+                                return float(val_str), "", f"興櫃-{key}"
     except Exception as exc:
         print(f"[CLOSE-EMERGING {stock_code}] {exc}", flush=True)
     return None, "", ""
