@@ -9,6 +9,13 @@ CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 STATE_FILE = "notified.json"
 DEBUG_ALWAYS_REPORT = False
 
+CUSTOM_SOURCES: list[tuple[str, str]] = [
+    (
+        "TWSE-PublicForm",
+        "https://wwwc.twse.com.tw/rwd/zh/announcement/publicForm?response=json",
+    ),
+]
+
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
