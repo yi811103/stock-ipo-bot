@@ -9,6 +9,7 @@ print("[BOOT] bot.py started", flush=True)
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 STATE_FILE = "notified.json"
+MAX_CHECK_ROWS = 20
 MAX_NOTIFY_PER_RUN = 10
 
 CUSTOM_SOURCES = [
@@ -70,7 +71,6 @@ def fetch_latest_close_price(code: str) -> float | None:
     if not stock_code:
         return None
 
-    # 1. 證交所（TWSE）當月個股日成交資訊
     try:
         resp = requests.get(
             "https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY",
@@ -92,7 +92,6 @@ def fetch_latest_close_price(code: str) -> float | None:
     except Exception as exc:
         print(f"[CLOSE-TWSE {stock_code}] {exc}", flush=True)
 
-    # 2. 證交所 OpenAPI 全市場最新日收盤備援
     try:
         resp = requests.get(
             "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
@@ -110,7 +109,6 @@ def fetch_latest_close_price(code: str) -> float | None:
     except Exception as exc:
         print(f"[CLOSE-TWSE-ALL {stock_code}] {exc}", flush=True)
 
-    # 3. 櫃買中心（TPEx）上櫃股票行情
     try:
         resp = requests.get(
             "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes",
@@ -221,9 +219,13 @@ def fetch_ipos() -> list[dict]:
 
         data = json.loads(raw_text)
         rows = data if isinstance(data, list) else data.get("data", [])
-        print(f"[{name}] 原始列數: {len(rows)}", flush=True)
+        latest_rows = rows[:MAX_CHECK_ROWS]
+        print(
+            f"[{name}] 原始列數: {len(rows)} | 僅判斷最新 {len(latest_rows)} 筆",
+            flush=True,
+        )
 
-        for row in rows:
+        for row in latest_rows:
             if isinstance(row, dict):
                 cols = list(row.values())
             elif isinstance(row, list):
