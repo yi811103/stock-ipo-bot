@@ -2,28 +2,22 @@ import requests
 
 WEBAPP_URL = "https://script.google.com/macros/s/AKfycbz7gGA5XoV1BXPIQ_jAsYul4vZa1mu336PieBqt9jsqyYB9fbt1xj9E9mKTmPSyX4Bu/exec"
 
+# 用一筆明顯是測試的資料先探路（若不想寫進正式列，可用特殊代號如 TEST01，測完再刪掉那列）
 payload = {
     "items": [
         {
-            "id": "2330-115/12/08~115/12/10-72",
-            "code": "2330",
-            "name": "範例測試股",
-            "tag": "初上市",
-            "sub_period": "115/12/08 ~ 115/12/10",
-            "price_str": "72",
-        },
-        {
-            "id": "6239-115/12/09~115/12/11-45.5",
-            "code": "6239",
-            "name": "範例測試股二",
-            "tag": "初上櫃",
-            "sub_period": "115/12/09 ~ 115/12/11",
-            "price_str": "45.5",
-        },
+            "code": "TEST01",
+            "name": "連線測試",
+            "sub_period": "測試期間",
+            "price_str": "10",
+        }
     ]
 }
 
-resp = requests.post(WEBAPP_URL, json=payload, timeout=30)
-resp.raise_for_status()
-print("HTTP 狀態碼:", resp.status_code)
-print("Apps Script 回應:", resp.json())
+try:
+    resp = requests.post(WEBAPP_URL, json=payload, timeout=20)
+    print("HTTP 狀態碼:", resp.status_code)
+    print("Content-Type:", resp.headers.get("Content-Type", ""))
+    print("回傳內容:", resp.text[:500])
+except Exception as e:
+    print("連線失敗:", repr(e))
