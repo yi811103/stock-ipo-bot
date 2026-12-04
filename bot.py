@@ -96,3 +96,18 @@ def fetch_latest_close_price(code: str) -> float | None:
             "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes",
             headers=HEADERS,
             timeout=15,
+        )
+        if resp.status_code == 200:
+            rows = resp.json()
+            if isinstance(rows, list):
+                for r in rows:
+                    if str(r.get("SecuritiesCompanyCode", "")).strip() == stock_code:
+                        for key in ("Close", "ClosingPrice", "收盤"):
+                            if key in r and r[key]:
+                                val_str = str(r[key]).replace(",", "").strip()
+                                if re.fullmatch(r"\d+(?:\.\d+)?", val_str):
+                                    return float(val_str)
+    except Exception as exc:
+        print(f"[CLOSE-TPEX {stock_code}] {exc}", flush=True)
+
+    return None
